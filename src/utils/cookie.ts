@@ -85,71 +85,177 @@ const validCookieNameRegEx = /^[\w!#$%&'*.^`|~+-]+$/
 // the strict RFC 6265 token rule above is a requirement for cookie producers; when consuming
 // the Cookie header we accept the names other producers emit in the wild, e.g. "paraglide:lang"
 // (see: https://datatracker.ietf.org/doc/html/draft-ietf-httpbis-rfc6265bis#section-5.6 and https://github.com/honojs/hono/issues/3189)
-const relaxedCookieNameRegEx = /^[!#-:<>-[\]-~]+$/
+const isValidRelaxedCookieName = (str: string, start: number, end: number): boolean => {
+  if (start >= end) {
+    return false
+  }
+  for (let i = start; i < end; i++) {
+    const code = str.charCodeAt(i)
+    if (
+      code < 0x21 ||
+      code > 0x7e ||
+      code === 0x22 ||
+      code === 0x3b ||
+      code === 0x3d ||
+      code === 0x5c
+    ) {
+      return false
+    }
+  }
+  return true
+}
 
 // all ASCII chars 32-126 except 34, 59, and 92 (i.e. space to tilde but not double quote, semicolon, or backslash)
 // (see: https://datatracker.ietf.org/doc/html/rfc6265#section-4.1.1)
 //
 // note: the spec also prohibits comma and space, but we allow both since they are very common in the real world
 // (see: https://github.com/golang/go/issues/7243)
-const validCookieValueRegEx = /^[ !#-:<-[\]-~]*$/
-
-const trimCookieWhitespace = (value: string): string => {
-  let start = 0
-  let end = value.length
-
-  while (start < end) {
-    const charCode = value.charCodeAt(start)
-    if (charCode !== 0x20 && charCode !== 0x09) {
-      break
+const isValidCookieValue = (str: string, start: number, end: number): boolean => {
+  for (let i = start; i < end; i++) {
+    const code = str.charCodeAt(i)
+    if (code < 0x20 || code > 0x7e || code === 0x22 || code === 0x3b || code === 0x5c) {
+      return false
     }
-    start++
   }
-
-  while (end > start) {
-    const charCode = value.charCodeAt(end - 1)
-    if (charCode !== 0x20 && charCode !== 0x09) {
-      break
-    }
-    end--
-  }
-
-  return start === 0 && end === value.length ? value : value.slice(start, end)
+  return true
 }
 
 export const parse = (cookie: string, name?: string): Cookie => {
-  if (name && cookie.indexOf(name) === -1) {
-    // Fast-path: return immediately if the demanded-key is not in the cookie string
-    return {}
+  const len = cookie.length
+  if (name) {
+    const nameLen = name.length
+    if (!isValidRelaxedCookieName(name, 0, nameLen)) {
+      return {}
+    }
+    let idx = cookie.indexOf(name)
+    if (idx === -1) {
+      // Fast-path: return immediately if the demanded-key is not in the cookie string
+      return {}
+    }
+    while (idx !== -1) {
+      let left = idx - 1
+      while (left >= 0) {
+        const code = cookie.charCodeAt(left)
+        if (code !== 0x20 && code !== 0x09) {
+          break
+        }
+        left--
+      }
+      if (left < 0 || cookie.charCodeAt(left) === 0x3b) {
+        let right = idx + nameLen
+        while (right < len) {
+          const code = cookie.charCodeAt(right)
+          if (code !== 0x20 && code !== 0x09) {
+            break
+          }
+          right++
+        }
+        if (right < len && cookie.charCodeAt(right) === 0x3d) {
+          let semiIndex = cookie.indexOf(';', right + 1)
+          if (semiIndex === -1) {
+            semiIndex = len
+          }
+          let valStart = right + 1
+          let valEnd = semiIndex
+          while (valStart < valEnd) {
+            const code = cookie.charCodeAt(valStart)
+            if (code !== 0x20 && code !== 0x09) {
+              break
+            }
+            valStart++
+          }
+          while (valEnd > valStart) {
+            const code = cookie.charCodeAt(valEnd - 1)
+            if (code !== 0x20 && code !== 0x09) {
+              break
+            }
+            valEnd--
+          }
+          if (
+            valEnd - valStart >= 2 &&
+            cookie.charCodeAt(valStart) === 0x22 &&
+            cookie.charCodeAt(valEnd - 1) === 0x22
+          ) {
+            valStart++
+            valEnd--
+          }
+          if (isValidCookieValue(cookie, valStart, valEnd)) {
+            const parsedCookie: Cookie = Object.create(null)
+            parsedCookie[name] = tryDecodeURIComponent(cookie.slice(valStart, valEnd))
+            return parsedCookie
+          }
+          idx = cookie.indexOf(name, semiIndex + 1)
+          continue
+        }
+      }
+      idx = cookie.indexOf(name, idx + 1)
+    }
+    return Object.create(null)
   }
-  const pairs = cookie.split(';')
+
   const parsedCookie: Cookie = Object.create(null)
-  for (const pairStr of pairs) {
-    const valueStartPos = pairStr.indexOf('=')
-    if (valueStartPos === -1) {
-      continue
+  let pos = 0
+
+  while (pos < len) {
+    let semiIndex = cookie.indexOf(';', pos)
+    if (semiIndex === -1) {
+      semiIndex = len
     }
 
-    const cookieName = trimCookieWhitespace(pairStr.substring(0, valueStartPos))
-    if (
-      (name && name !== cookieName) ||
-      !relaxedCookieNameRegEx.test(cookieName) ||
-      cookieName in parsedCookie
-    ) {
-      continue
-    }
+    const eqIndex = cookie.indexOf('=', pos)
+    if (eqIndex !== -1 && eqIndex < semiIndex) {
+      let nameStart = pos
+      let nameEnd = eqIndex
+      while (nameStart < nameEnd) {
+        const code = cookie.charCodeAt(nameStart)
+        if (code !== 0x20 && code !== 0x09) {
+          break
+        }
+        nameStart++
+      }
+      while (nameEnd > nameStart) {
+        const code = cookie.charCodeAt(nameEnd - 1)
+        if (code !== 0x20 && code !== 0x09) {
+          break
+        }
+        nameEnd--
+      }
 
-    let cookieValue = trimCookieWhitespace(pairStr.substring(valueStartPos + 1))
-    if (cookieValue.length >= 2 && cookieValue.startsWith('"') && cookieValue.endsWith('"')) {
-      cookieValue = cookieValue.slice(1, -1)
-    }
-    if (validCookieValueRegEx.test(cookieValue)) {
-      parsedCookie[cookieName] = tryDecodeURIComponent(cookieValue)
-      if (name) {
-        // Fast-path: return only the demanded-key immediately. Other keys are not needed.
-        break
+      if (isValidRelaxedCookieName(cookie, nameStart, nameEnd)) {
+        const cookieName = cookie.slice(nameStart, nameEnd)
+        if (!(cookieName in parsedCookie)) {
+          let valStart = eqIndex + 1
+          let valEnd = semiIndex
+          while (valStart < valEnd) {
+            const code = cookie.charCodeAt(valStart)
+            if (code !== 0x20 && code !== 0x09) {
+              break
+            }
+            valStart++
+          }
+          while (valEnd > valStart) {
+            const code = cookie.charCodeAt(valEnd - 1)
+            if (code !== 0x20 && code !== 0x09) {
+              break
+            }
+            valEnd--
+          }
+          if (
+            valEnd - valStart >= 2 &&
+            cookie.charCodeAt(valStart) === 0x22 &&
+            cookie.charCodeAt(valEnd - 1) === 0x22
+          ) {
+            valStart++
+            valEnd--
+          }
+          if (isValidCookieValue(cookie, valStart, valEnd)) {
+            parsedCookie[cookieName] = tryDecodeURIComponent(cookie.slice(valStart, valEnd))
+          }
+        }
       }
     }
+
+    pos = semiIndex + 1
   }
   return parsedCookie
 }

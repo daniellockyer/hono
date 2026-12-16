@@ -173,6 +173,18 @@ describe('Parse cookie', () => {
     expect(cookie['toString']).toBe('first')
   })
 
+  it('Should ignore substring matches in other names or values when parsing by name', () => {
+    const cookieString = 'my_session=1; other=session=2; session_extra=3; \t session \t = "ok" '
+    expect(parse(cookieString, 'session')).toEqual({ session: 'ok' })
+    expect(parse('my_session=1; other=session=2', 'session')).toEqual({})
+  })
+
+  it('Should skip an invalid value and find a later valid occurrence when parsing by name', () => {
+    expect(parse('foo="bad; foo=good', 'foo')).toEqual({ foo: 'good' })
+    expect(parse('foo="bad', 'foo')).toEqual({})
+    expect(parse('bad name=1', 'bad name')).toEqual({})
+  })
+
   it('Should parse signed cookies', async () => {
     const secret = 'secret ingredient'
     const cookieString =
